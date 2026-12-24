@@ -155,3 +155,88 @@ SELECT * FROM pga_counters();
 
 RESET ROLE;
 RESET
+-- rows fetched from cursors count, MOVE returns none: 4 + 6 + 10 rows.
+-- Only this counter is checked: before 18 the server does not show the query
+-- of DECLARE CURSOR to the extension, so stmt_select depends on the version.
+SET ROLE t_exec;
+SET
+\set QUIET on
+SELECT achievements.counter('rows_processed') AS before \gset
+BEGIN;
+DECLARE c CURSOR FOR SELECT id FROM small;
+FETCH 4 FROM c;
+ id 
+----
+  1
+  2
+  3
+  4
+(4 rows)
+
+FETCH ALL FROM c;
+ id 
+----
+  5
+  6
+  7
+  8
+  9
+ 10
+(6 rows)
+
+MOVE BACKWARD ALL FROM c;
+DECLARE h CURSOR WITH HOLD FOR SELECT id FROM small;
+COMMIT;
+FETCH ALL FROM h;
+ id 
+----
+  1
+  2
+  3
+  4
+  5
+  6
+  7
+  8
+  9
+ 10
+(10 rows)
+
+CLOSE h;
+RESET ROLE;
+-- the same with track_nested: 3 + 2 more rows
+SET pg_achievements.track_nested = on;
+SET ROLE t_exec;
+BEGIN;
+DECLARE c CURSOR FOR SELECT id FROM small;
+FETCH 3 FROM c;
+ id 
+----
+  1
+  2
+  3
+(3 rows)
+
+DECLARE h CURSOR WITH HOLD FOR SELECT id FROM small;
+COMMIT;
+FETCH 2 FROM h;
+ id 
+----
+  1
+  2
+(2 rows)
+
+CLOSE h;
+RESET ROLE;
+RESET pg_achievements.track_nested;
+SET ROLE t_exec;
+\set QUIET off
+-- 25 rows, not counting the one of the SELECT that read "before"
+SELECT achievements.counter('rows_processed') - :before - 1 AS fetched;
+ fetched 
+---------
+      25
+(1 row)
+
+RESET ROLE;
+RESET

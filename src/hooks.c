@@ -82,6 +82,12 @@ static bool startup_pending = false;
  */
 static int	execute_level = -1;
 
+/*
+ * Nesting level of the query run by a FETCH, whose rows are counted by
+ * pga_ProcessUtility; -1 when there is none.
+ */
+static int	fetch_level = -1;
+
 /* structural features of an analyzed query, counted each time it succeeds */
 #define PF_CTE			0x0001
 #define PF_RECURSIVE	0x0002
@@ -748,6 +754,32 @@ pga_seqscan_walker(PlanState *ps, void *context)
 	return planstate_tree_walker(ps, pga_seqscan_walker, context);
 }
 
+/*
+ * Are the rows of a statement counted by each ExecutorRun, rather than once
+ * in ExecutorEnd?  A client may fetch a SELECT in portions (Execute messages
+ * with a row limit, as JDBC does with setFetchSize): each portion is a call
+ * of ExecutorRun that starts es_processed from zero, so at the end only the
+ * last one is left there.  A statement that changes data always runs to
+ * completion in one call, but may still fail in ExecutorFinish (AFTER
+ * triggers), so its rows wait for ExecutorEnd.
+ */
+static inline bool
+pga_rows_counted_by_run(QueryDesc *queryDesc)
+{
+	return queryDesc->operation == CMD_SELECT &&
+		!queryDesc->plannedstmt->hasModifyingCTE;
+}
+
+/* Count the rows of the last ExecutorRun: returned, or affected by DML. */
+static void
+pga_count_rows(QueryDesc *queryDesc)
+{
+	if (queryDesc->estate != NULL && queryDesc->estate->es_processed > 0)
+		pga_count(PGA_C_ROWS_PROCESSED,
+				  (int64) Min(queryDesc->estate->es_processed,
+							  (uint64) PG_INT64_MAX));
+}
+
 #if PG_VERSION_NUM >= 180000
 static void
 pga_ExecutorRun(QueryDesc *queryDesc, ScanDirection direction, uint64 count)
@@ -777,6 +809,26 @@ pga_ExecutorRun(QueryDesc *queryDesc, ScanDirection direction, uint64 count,
 		nesting_level--;
 	}
 	PG_END_TRY();
+
+	/*
+	 * Rows of cursors are counted when they are fetched, see
+	 * pga_ProcessUtility.  That leaves out FETCH itself, and the commit that
+	 * saves the rows of a WITH HOLD cursor in a tuplestore.  The commit runs
+	 * after the COMMIT command, at level 0, where a plain SELECT goes to a
+	 * tuplestore in no other case; EXECUTE uses one too, but at level 1.
+	 */
+	if (pga_tracking_active() && pga_level_tracked() &&
+		nesting_level != fetch_level &&
+		!(nesting_level == 0 && queryDesc->dest->mydest == DestTuplestore) &&
+		pga_rows_counted_by_run(queryDesc))
+	{
+		PGA_GUARD_BEGIN;
+		{
+			if (pga_sync_role())
+				pga_count_rows(queryDesc);
+		}
+		PGA_GUARD_END;
+	}
 }
 
 static void
@@ -815,11 +867,8 @@ pga_ExecutorEnd(QueryDesc *queryDesc)
 					pga_count(PGA_C_SEQSCAN_BIG, 1);
 			}
 
-			/* rows returned by a SELECT, or affected by a DML statement */
-			if (queryDesc->estate != NULL && queryDesc->estate->es_processed > 0)
-				pga_count(PGA_C_ROWS_PROCESSED,
-						  (int64) Min(queryDesc->estate->es_processed,
-									  (uint64) PG_INT64_MAX));
+			if (!pga_rows_counted_by_run(queryDesc))
+				pga_count_rows(queryDesc);
 
 			if (pga_level_top())
 			{
@@ -1277,8 +1326,10 @@ pga_ProcessUtility(PlannedStmt *pstmt, const char *queryString,
 	volatile bool track = false;	/* set inside PG_TRY, read after it */
 	int			level = nesting_level;
 	int			saved_execute_level = execute_level;
+	int			saved_fetch_level = fetch_level;
 	bool		is_execute = IsA(pstmt->utilityStmt, ExecuteStmt);
 	bool		is_prepare = IsA(pstmt->utilityStmt, PrepareStmt);
+	bool		is_fetch = IsA(pstmt->utilityStmt, FetchStmt);
 	bool		top = pga_level_top();
 
 	ev.n = 0;
@@ -1303,6 +1354,8 @@ pga_ProcessUtility(PlannedStmt *pstmt, const char *queryString,
 	 */
 	if ((is_execute || is_prepare) && top)
 		execute_level = nesting_level;
+	if (is_fetch)
+		fetch_level = nesting_level;
 
 	PG_TRY();
 	{
@@ -1317,6 +1370,7 @@ pga_ProcessUtility(PlannedStmt *pstmt, const char *queryString,
 	{
 		nesting_level--;
 		execute_level = saved_execute_level;
+		fetch_level = saved_fetch_level;
 	}
 	PG_END_TRY();
 
@@ -1331,6 +1385,15 @@ pga_ProcessUtility(PlannedStmt *pstmt, const char *queryString,
 
 			for (int i = 0; i < ev.n; i++)
 				pga_count(ev.counters[i], ev.amounts[i]);
+
+			/*
+			 * Rows fetched from a cursor.  They are counted here and not in
+			 * pga_ExecutorRun, because the executor does not run at all for
+			 * a WITH HOLD cursor after the commit.  MOVE has another tag.
+			 */
+			if (is_fetch && qc != NULL && qc->commandTag == CMDTAG_FETCH)
+				pga_count(PGA_C_ROWS_PROCESSED,
+						  (int64) Min(qc->nprocessed, (uint64) PG_INT64_MAX));
 			if (is_execute)
 				p->valid = false;	/* the statement it ran has counted */
 			else
