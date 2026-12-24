@@ -1,5 +1,27 @@
 # Changelog
 
+## 1.2.3 — 2026-12-24
+
+Bug fixes. Only the library changes: install it and restart the server,
+no `ALTER EXTENSION` is needed.
+
+- After `DROP EXTENSION` and `CREATE EXTENSION` in quick succession, e.g. in
+  one transaction, the new tables stayed without the earlier progress, but
+  achievements earned before could not be earned again until a restart. The
+  progress now starts over.
+- `rows_processed` missed rows: of a query fetched in portions (JDBC
+  `setFetchSize`) only the last portion counted, and rows fetched from
+  cursors with `FETCH` did not count at all.
+- With `default_transaction_read_only = on` nothing was saved and the log
+  filled up with errors. The worker now writes regardless of that setting,
+  and retries after any failure at most once a second.
+- After `achievements.reset()` the current day did not count for
+  `streak_days` in sessions that had already been active that day.
+- A cancel request or a timeout that struck inside a hook was swallowed and
+  switched tracking off for the session; it now cancels the statement. An
+  internal error during commit could leave the session impossible to cancel.
+- Documented that `achievements.reset()` is not undone by `ROLLBACK`.
+
 ## 1.2.2 — 2026-11-25
 
 PostgreSQL 14 and 15 support. Install the new version, restart the server

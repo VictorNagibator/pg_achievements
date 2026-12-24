@@ -113,6 +113,12 @@ The extension can only be created in `pg_achievements.database`, but events
 are collected from every database of the cluster. If that database does not
 exist yet, the background worker waits until it is created.
 
+### Upgrading from 1.2.2
+
+1.2.3 only changes the library: install the new version and restart the
+server. `achievements.version()` then shows extension 1.2.2 with library
+1.2.3.
+
 ### Upgrading from 1.2.0 or 1.2.1
 
 Install the new version, restart the server and update the SQL objects:
@@ -217,7 +223,7 @@ SET pg_achievements.notice_style = ascii;  -- [GOLD] instead of 🥇 [GOLD]
 | `achievements.counter(key)` | any role | Current value of a counter of the current role |
 | `achievements.sync(timeout_ms DEFAULT 5000)` | any role | Flushes local events and waits for the worker to write them; returns `false` on timeout |
 | `achievements.version()` | any role | Extension, library and catalog versions |
-| `achievements.reset(role DEFAULT current_user)` | the role itself or a superuser | Removes counters and achievements of the role |
+| `achievements.reset(role DEFAULT current_user)` | the role itself or a superuser | Removes counters and achievements of the role; takes effect at once, `ROLLBACK` does not bring them back |
 | `achievements.forget_role(role)` | superuser | Removes the data of a role that no longer exists (`DROP ROLE` keeps it) |
 | `achievements.define(code, title, description, tier, counter_key, threshold)` | superuser | Adds a custom bronze, silver or gold achievement on an existing counter; points follow the tier (10/25/50) |
 | `achievements.grant(role, code)` | superuser | Awards an achievement by hand |
@@ -321,7 +327,7 @@ counters keep the largest value seen.
 | `disable_attempt` | sum | `ALTER SYSTEM SET pg_achievements.enabled = off` |
 | `streak_days` | max | longest run of consecutive days with at least one statement |
 | `streak_state` | max | internal: last active day and the current run, packed into one number |
-| `rows_processed` | sum | rows returned or changed by top-level statements |
+| `rows_processed` | sum | rows returned or changed by top-level statements, including rows fetched from cursors |
 
 Counting rules:
 
@@ -404,7 +410,8 @@ Counting rules:
 
 The test build adds GUCs that the tests rely on: `pg_achievements.test_now`
 (fake clock), `pg_achievements.test_time_shift` (added to measured durations)
-and `pg_achievements.test_inject_error` (simulates an internal failure).
+and `pg_achievements.test_inject_error` (simulates an internal failure or a
+cancel request inside a hook).
 They do not exist in a normal build:
 
 ```sh
