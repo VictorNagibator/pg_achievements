@@ -102,3 +102,11 @@ jobs:
         run: |
           cat test/regression.diffs || true
           tail -n 100 tmp_check/log/* || true
+
+  docs:
+    runs-on: ubuntu-24.04
+    name: Generated docs
+    steps:
+      - uses: actions/checkout@v4
+      - name: docs/ACHIEVEMENTS.md matches the builtin catalog
+        run: python3 docs/gen_achievements.py | diff -u docs/ACHIEVEMENTS.md -
