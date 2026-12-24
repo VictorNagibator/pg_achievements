@@ -8,7 +8,7 @@
 
 ## Checklist
 
-- [ ] `make PGA_TESTING=1 installcheck` passes (regression and TAP tests); CI is green on PostgreSQL 16–19
+- [ ] `make PGA_TESTING=1 installcheck` passes (regression and TAP tests); CI is green on PostgreSQL 14–19
 - [ ] New behaviour or a fixed bug is covered by a test in `test/sql` or `t/`
 - [ ] `CHANGELOG.md` has an entry under "Unreleased"
 - [ ] `README.md` is updated if counters, settings, the SQL API or the counting rules changed
