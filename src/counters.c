@@ -20,6 +20,7 @@
 #include "access/xact.h"
 #include "mb/pg_wchar.h"
 #include "miscadmin.h"
+#include "port/pg_bitutils.h"
 #include "storage/ipc.h"
 #include "utils/acl.h"
 #include "utils/inval.h"
@@ -46,7 +47,25 @@ static bool role_callback_registered = false;
 /* unflushed local changes */
 static int64 delta[PGA_NUM_COUNTERS];
 static int64 localmax[PGA_NUM_COUNTERS];
-static bool dirty = false;
+
+/*
+ * Sets of counters, one bit each.  Most statements touch two or three of
+ * them, so a commit walks these bits rather than every counter.
+ */
+StaticAssertDecl(PGA_NUM_COUNTERS <= 64, "counter sets need more than 64 bits");
+#define PGA_COUNTER_BIT(c)	(UINT64CONST(1) << (c))
+
+static uint64 dirty = 0;		/* counters with an unflushed local change */
+
+/*
+ * What pga_check_all() has to look at: counters that may have reached a
+ * threshold unnoticed, and whether other sessions may have completed a meta
+ * achievement.  pga_count() checks its own changes right away, so only a
+ * refresh of the cache and emit_log_hook leave anything here.
+ */
+static uint64 unchecked = 0;
+static bool meta_unchecked = false;
+
 static TimestampTz last_flush = 0;
 static TimestampTz last_refresh = 0;	/* last full re-read of shared values */
 static int32 noted_day = 0;		/* last day passed to pga_note_active_day */
@@ -105,7 +124,7 @@ static void
 pga_on_exit(int code, Datum arg)
 {
 	/* never throw from here */
-	if (dirty && cur_entry != NULL && pga_shared != NULL)
+	if (dirty != 0 && cur_entry != NULL && pga_shared != NULL)
 		pga_flush_local(false);
 }
 
@@ -144,7 +163,7 @@ pga_set_role_name(const char *rolname)
 	if (cur_role_valid && strcmp(NameStr(cur_role), rolname) == 0)
 		return;
 
-	if (cur_role_valid && dirty)
+	if (cur_role_valid && dirty != 0)
 		pga_flush_local(false);
 
 	memset(&cur_role, 0, sizeof(cur_role));
@@ -153,7 +172,7 @@ pga_set_role_name(const char *rolname)
 	cur_entry = NULL;
 	memset(delta, 0, sizeof(delta));
 	memset(localmax, 0, sizeof(localmax));
-	dirty = false;
+	dirty = 0;
 	noted_day = 0;
 	pga_refresh_cache();
 
@@ -325,6 +344,8 @@ pga_refresh_cache(void)
 		cached[c] = (int64) pg_atomic_read_u64(&entry->values[c]);
 	pga_compute_thresholds(entry);
 	cache_ready = true;
+	unchecked = ~UINT64CONST(0);
+	meta_unchecked = true;
 }
 
 /*
@@ -418,24 +439,40 @@ pga_check_counter(PgaCounter c)
 	pga_compute_thresholds(entry);
 }
 
-/* Check every counter, e.g. after the worker has loaded the catalog. */
+/*
+ * Check everything that may have become due unnoticed: all counters after a
+ * refresh of the cache, those bumped by emit_log_hook otherwise.  Runs at
+ * every commit and usually finds nothing to look at.
+ */
 void
 pga_check_all(void)
 {
 	PgaRoleEntry *entry;
+	uint64		todo;
+	bool		check_meta;
 
-	if (!cache_ready)
+	if (!cache_ready || (unchecked == 0 && !meta_unchecked))
 		return;
 	entry = pga_current_entry();
 	if (entry == NULL)
 		return;
 
-	for (int c = 0; c < PGA_NUM_COUNTERS; c++)
+	/* cleared first: a check that fails is not repeated at every commit */
+	todo = unchecked;
+	unchecked = 0;
+	check_meta = meta_unchecked;
+	meta_unchecked = false;
+
+	for (int c = 0; todo != 0 && c < PGA_NUM_COUNTERS; c++)
 	{
+		if ((todo & PGA_COUNTER_BIT(c)) == 0)
+			continue;
+		todo &= ~PGA_COUNTER_BIT(c);
 		if (pga_effective(c) >= next_threshold[c])
 			pga_check_counter(c);
 	}
-	pga_check_meta(entry, true);
+	if (check_meta)
+		pga_check_meta(entry, true);
 }
 
 /* Add n to a "sum" counter of the current role. */
@@ -446,7 +483,7 @@ pga_count(PgaCounter c, int64 n)
 		return;
 
 	delta[c] += n;
-	dirty = true;
+	dirty |= PGA_COUNTER_BIT(c);
 
 	if (cache_ready && pga_effective(c) >= next_threshold[c])
 		pga_check_counter(c);
@@ -460,7 +497,7 @@ pga_count_max(PgaCounter c, int64 v)
 		return;
 
 	localmax[c] = v;
-	dirty = true;
+	dirty |= PGA_COUNTER_BIT(c);
 
 	if (cache_ready && pga_effective(c) >= next_threshold[c])
 		pga_check_counter(c);
@@ -504,7 +541,8 @@ pga_count_error(int sqlerrcode)
 		return;
 
 	delta[c]++;
-	dirty = true;
+	dirty |= PGA_COUNTER_BIT(c);
+	unchecked |= PGA_COUNTER_BIT(c);
 }
 
 /*
@@ -568,36 +606,38 @@ pga_flush_local(bool check)
 	if (pga_shared == NULL || !cur_role_valid)
 		return;
 
-	if (dirty)
+	if (dirty != 0)
 	{
 		entry = pga_current_entry();
-		if (entry != NULL)
+		while (dirty != 0)
 		{
-			for (int c = 0; c < PGA_NUM_COUNTERS; c++)
+			int			c = pg_rightmost_one_pos64(dirty);
+
+			dirty &= dirty - 1; /* clears the lowest bit set */
+
+			/* without an entry (too many roles) the change is dropped */
+			if (entry == NULL)
+				;
+			else if (pga_counter_info[c].kind == PGA_SUM)
 			{
-				if (pga_counter_info[c].kind == PGA_SUM)
-				{
-					if (delta[c] != 0)
-						pg_atomic_fetch_add_u64(&entry->values[c], delta[c]);
-					/* our own contribution is known exactly, keep it cached */
-					cached[c] += delta[c];
-				}
-				else if (localmax[c] > 0)
-				{
-					uint64		old = pg_atomic_read_u64(&entry->values[c]);
-
-					cached[c] = Max(cached[c], localmax[c]);
-
-					while ((int64) old < localmax[c] &&
-						   !pg_atomic_compare_exchange_u64(&entry->values[c], &old,
-														   (uint64) localmax[c]))
-						;
-				}
+				pg_atomic_fetch_add_u64(&entry->values[c], delta[c]);
+				/* our own contribution is known exactly, keep it cached */
+				cached[c] += delta[c];
 			}
+			else
+			{
+				uint64		old = pg_atomic_read_u64(&entry->values[c]);
+
+				cached[c] = Max(cached[c], localmax[c]);
+
+				while ((int64) old < localmax[c] &&
+					   !pg_atomic_compare_exchange_u64(&entry->values[c], &old,
+													   (uint64) localmax[c]))
+					;
+			}
+			delta[c] = 0;
+			localmax[c] = 0;
 		}
-		memset(delta, 0, sizeof(delta));
-		memset(localmax, 0, sizeof(localmax));
-		dirty = false;
 	}
 
 	now = GetCurrentTimestamp();
@@ -621,9 +661,9 @@ pga_flush_local(bool check)
 	}
 
 	/*
-	 * Compare the cached values with the thresholds.  This is purely local
-	 * unless something is due, and it is what reports the counters bumped
-	 * by emit_log_hook, which never checks thresholds itself.
+	 * Compare the refreshed values with the thresholds.  This also reports
+	 * the counters bumped by emit_log_hook, which never checks thresholds
+	 * itself.
 	 */
 	pga_check_all();
 }
@@ -639,7 +679,7 @@ pga_invalidate_cache(void)
 void
 pga_maybe_flush_by_time(TimestampTz now)
 {
-	if (dirty &&
+	if (dirty != 0 &&
 		TimestampDifferenceExceeds(last_flush, now, pga_flush_interval_ms))
 		pga_flush_local(true);
 }
@@ -668,7 +708,7 @@ pga_forget_local(void)
 {
 	memset(delta, 0, sizeof(delta));
 	memset(localmax, 0, sizeof(localmax));
-	dirty = false;
+	dirty = 0;
 	pga_refresh_cache();
 }
 
