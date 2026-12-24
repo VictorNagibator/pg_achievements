@@ -4,15 +4,21 @@
 #   ghcr.io/<owner>/pg_achievements:latest        PostgreSQL 18, latest release
 #   ghcr.io/<owner>/pg_achievements:pg17          given PostgreSQL, latest release
 #   ghcr.io/<owner>/pg_achievements:1.2.0-pg17    given release and PostgreSQL
+# Each of them covers amd64 and arm64.  An image is built and checked on a
+# runner of its own architecture and pushed as <release>-pg<NN>-<arch>; the
+# tags above are then manifests that combine the two.
 name: Docker
 
 on:
   push:
   pull_request:
 
+env:
+  LATEST_PG: 18   # the main development version, as in the Dockerfile
+
 jobs:
   image:
-    runs-on: ubuntu-24.04
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     permissions:
       contents: read
       packages: write
@@ -20,9 +26,8 @@ jobs:
       fail-fast: false
       matrix:
         pg: [14, 15, 16, 17, 18, 19]
-    name: Image for PostgreSQL ${{ matrix.pg }}
-    env:
-      LATEST_PG: 18   # the main development version, as in the Dockerfile
+        arch: [amd64, arm64]
+    name: Image for PostgreSQL ${{ matrix.pg }} (${{ matrix.arch }})
     steps:
       - uses: actions/checkout@v4
 
@@ -57,12 +62,30 @@ jobs:
           echo "${{ secrets.GITHUB_TOKEN }}" |
             docker login ghcr.io -u "${{ github.actor }}" --password-stdin
           image=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/pg_achievements
+          tag=$image:${GITHUB_REF_NAME#v}-pg${{ matrix.pg }}-${{ matrix.arch }}
+          docker tag pga:test "$tag"
+          docker push "$tag"
+
+  # Only after every image has passed, so that a release is never half new.
+  manifest:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: image
+    runs-on: ubuntu-24.04
+    permissions:
+      packages: write
+    name: Multi-platform tags
+    steps:
+      - name: Publish
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" |
+            docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          image=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/pg_achievements
           version=${GITHUB_REF_NAME#v}
-          tags="$version-pg${{ matrix.pg }} pg${{ matrix.pg }}"
-          if [ "${{ matrix.pg }}" = "$LATEST_PG" ]; then
-            tags="$tags $version latest"
-          fi
-          for tag in $tags; do
-            docker tag pga:test "$image:$tag"
-            docker push "$image:$tag"
+          for pg in 14 15 16 17 18 19; do
+            tags=(-t "$image:$version-pg$pg" -t "$image:pg$pg")
+            if [ "$pg" = "$LATEST_PG" ]; then
+              tags+=(-t "$image:$version" -t "$image:latest")
+            fi
+            docker buildx imagetools create "${tags[@]}" \
+              "$image:$version-pg$pg-amd64" "$image:$version-pg$pg-arm64"
           done

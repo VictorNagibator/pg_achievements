@@ -72,6 +72,7 @@ docker run -d --name pga -e POSTGRES_PASSWORD=secret ghcr.io/victornagibator/pg_
 docker exec -it pga psql -U postgres
 ```
 
+The images run on amd64 and arm64 (Apple silicon, AWS Graviton).
 Other PostgreSQL versions are tagged `pg14` to `pg19`, for example
 `ghcr.io/victornagibator/pg_achievements:pg17`. To build the image from a
 checkout: `docker build -t pg_achievements .` (add
