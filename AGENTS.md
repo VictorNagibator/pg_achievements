@@ -24,6 +24,12 @@ make dist                                                     # release zip from
 - TAP tests need a PostgreSQL built with `--enable-tap-tests` and Perl's IPC::Run. `t/PgaTest.pm` has the helpers.
 - A server built with `--enable-cassert` catches mistakes the CI (PGDG packages, no assertions) does not, and `COPT=-Werror` turns warnings into errors.
 
+## Workflow
+
+- Work in a branch and open a pull request; do not push to `main` directly.
+- Keep commits small: one action, one commit.
+- Write commit messages in the Conventional Commits style, as in the history: `fix(worker): ...`, `docs: ...`, `chore(release): 1.2.3`.
+
 ## Architecture
 
 Data flows one way: hooks in a backend → backend-local deltas → per-role atomics in shared memory → tables, written by a background worker. The user's transaction never writes the tables, so a rollback does not take progress back.
