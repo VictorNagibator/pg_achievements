@@ -47,6 +47,8 @@ SELECT achievements.reset();
 SELECT achievements.sync();
 SELECT code FROM achievements.my ORDER BY code;
 SELECT achievements.counter('stmt_select'), achievements.counter('cte_any');
+-- the day of the reset is an active day again
+SELECT achievements.counter('streak_days');
 
 -- administrative functions are not for everyone
 SELECT achievements.grant('t_fn', 'yolo');

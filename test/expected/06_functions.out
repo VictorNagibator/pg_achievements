@@ -146,6 +146,13 @@ SELECT achievements.counter('stmt_select'), achievements.counter('cte_any');
        3 |       0
 (1 row)
 
+-- the day of the reset is an active day again
+SELECT achievements.counter('streak_days');
+ counter 
+---------
+       1
+(1 row)
+
 -- administrative functions are not for everyone
 SELECT achievements.grant('t_fn', 'yolo');
 ERROR:  permission denied for function grant

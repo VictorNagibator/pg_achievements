@@ -301,6 +301,13 @@ pga_refresh_cache(void)
 
 	memset(cached, 0, sizeof(cached));
 	cache_ready = false;
+
+	/*
+	 * The progress may have been reset, here or in another session: let the
+	 * next statement note its day again.  If that day is still in the shared
+	 * streak_state, noting it twice changes nothing.
+	 */
+	noted_day = 0;
 	for (int c = 0; c < PGA_NUM_COUNTERS; c++)
 		next_threshold[c] = PG_INT64_MAX;
 
@@ -511,7 +518,8 @@ pga_count_error(int sqlerrcode)
  * compute the same value, and the largest one wins in shared memory and in
  * the table.  streak_days keeps the longest run ever seen.
  *
- * Only the first statement of each day does any work.  Nothing is noted
+ * Only the first statement of each day, and the first one after a refresh
+ * of the cache, does any work.  Nothing is noted
  * before the worker has loaded the stored progress: a run computed from an
  * empty state would start again at 1 and, being a later day, overwrite the
  * stored run.
