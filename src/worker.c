@@ -307,15 +307,59 @@ pga_wake_worker(void)
 
 /* ---------- SPI helpers ---------- */
 
-/* Run a statement and insist on the expected SPI result code. */
+/*
+ * Plans of the statements below, prepared on first use and kept for the
+ * lifetime of the worker.  The plan cache of the server plans them again if
+ * the tables change, also when the extension is dropped and created anew.
+ */
+typedef struct PgaPlan
+{
+	const char *sql;			/* the string literal, compared by address */
+	SPIPlanPtr	plan;
+} PgaPlan;
 
+static PgaPlan plans[16];
+static int	nplans = 0;
+
+static SPIPlanPtr
+pga_get_plan(const char *sql, int nargs, Oid *types)
+{
+	SPIPlanPtr	plan;
+
+	for (int i = 0; i < nplans; i++)
+	{
+		if (plans[i].sql == sql)
+			return plans[i].plan;
+	}
+
+	plan = SPI_prepare(sql, nargs, types);
+	if (plan == NULL)
+		elog(ERROR, "pg_achievements: SPI_prepare failed: %s",
+			 SPI_result_code_string(SPI_result));
+	if (nplans < lengthof(plans))
+	{
+		if (SPI_keepplan(plan) != 0)
+			elog(ERROR, "pg_achievements: SPI_keepplan failed");
+		plans[nplans].sql = sql;
+		plans[nplans].plan = plan;
+		nplans++;
+	}
+	return plan;
+}
+
+/*
+ * Run a statement and insist on the expected SPI result code.  "sql" must be
+ * a string literal, see PgaPlan.
+ */
 static void
 pga_exec(const char *sql, int nargs, Oid *types, Datum *values, int expected)
 {
-	int			ret = SPI_execute_with_args(sql, nargs, types, values, NULL, false, 0);
+	int			ret = SPI_execute_plan(pga_get_plan(sql, nargs, types),
+									   values, NULL, false, 0);
 
 	if (ret != expected)
-		elog(ERROR, "pg_achievements: SPI_execute_with_args failed: %d", ret);
+		elog(ERROR, "pg_achievements: SPI_execute_plan failed: %s",
+			 SPI_result_code_string(ret));
 }
 
 /* Column accessors of the current SPI result, by 1-based column number. */
