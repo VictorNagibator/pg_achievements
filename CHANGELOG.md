@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+Only the library changes.
+
+- Tracking costs less at commit: only the counters that changed are looked
+  at, and the catalog is no longer scanned for the "collect them all"
+  achievements every time. The commit callback runs about 6 times fewer
+  instructions (`pgbench -S`).
+- Awards earned while the worker cannot write (a failed cycle) keep the time
+  they were earned instead of getting the time they were written.
+
 ## 1.2.3 — 2026-12-24
 
 Bug fixes. Only the library changes: install it and restart the server,
