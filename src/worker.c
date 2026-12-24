@@ -10,7 +10,8 @@
  *
  * Every flush_interval_ms (or on request from achievements.sync()) the
  * worker runs one cycle in its own transaction:
- *	1. checks that the extension exists in pg_achievements.database;
+ *	1. checks that the extension exists in pg_achievements.database, and
+ *	   forgets all progress if it was dropped or created anew;
  *	2. on the first cycle loads the catalog, counters and awards, merging
  *	   them with what backends have counted meanwhile;
  *	3. reloads the catalog snapshot if the table changed;
@@ -36,6 +37,7 @@
 #include "catalog/namespace.h"
 #include "catalog/pg_database.h"
 #include "catalog/pg_type.h"
+#include "commands/extension.h"
 #include "executor/spi.h"
 #include "mb/pg_wchar.h"
 #include "miscadmin.h"
@@ -815,7 +817,7 @@ pga_publish_progress(void)
 static bool
 pga_cycle(bool last)
 {
-	bool		exists;
+	Oid			extension_oid;
 	bool		complete = true;
 	bool		ready = pg_atomic_read_u32(&pga_shared->ready) != 0;
 
@@ -825,11 +827,26 @@ pga_cycle(bool last)
 	PushActiveSnapshot(GetTransactionSnapshot());
 	pgstat_report_activity(STATE_RUNNING, "pg_achievements: flush");
 
-	pga_exec("SELECT 1 FROM pg_catalog.pg_extension WHERE extname = 'pg_achievements'",
-			 0, NULL, NULL, SPI_OK_SELECT);
-	exists = SPI_processed > 0;
+	extension_oid = get_extension_oid(PGA_EXTNAME, true);
 
-	if (!exists)
+	/*
+	 * DROP EXTENSION and CREATE EXTENSION may both happen between two
+	 * cycles, e.g. in one transaction.  The tables are then new and empty
+	 * although the extension never seemed to be missing: progress kept in
+	 * shared memory would look saved, and its awards could never be earned
+	 * again.  Start over from the new tables.  The catalog snapshot stays:
+	 * backends may still hold a copy of it, and stable slots keep the
+	 * awards they claim meanwhile right.
+	 */
+	if (ready && OidIsValid(extension_oid) &&
+		extension_oid != pga_shared->extension_oid)
+	{
+		pg_atomic_write_u32(&pga_shared->ready, 0);
+		pga_reset_all_entries();
+		ready = false;
+	}
+
+	if (!OidIsValid(extension_oid))
 	{
 		if (ready)
 		{
@@ -850,6 +867,7 @@ pga_cycle(bool last)
 		if (!ready)
 		{
 			pga_load_progress();
+			pga_shared->extension_oid = extension_oid;
 			pg_atomic_write_u32(&pga_shared->ready, 1);
 		}
 

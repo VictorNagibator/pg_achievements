@@ -217,6 +217,13 @@ typedef struct PgaShared
 	pg_atomic_uint64 flush_done;	/* last request number served */
 	pg_atomic_uint32 hash_full_warned;
 
+	/*
+	 * OID of the extension the progress was loaded from, touched by the
+	 * worker only.  Lives here rather than in the worker, so that a
+	 * restarted worker still notices a re-created extension.
+	 */
+	Oid			extension_oid;
+
 	/* catalog */
 	int			catalog_size;	/* number of used slots */
 	int			catalog_encoding;	/* encoding of the texts: that of the

@@ -229,7 +229,7 @@ pga_slot_rarity(int slot, int *holders, int *players)
 	LWLockRelease(pga_shared->lock);
 }
 
-/* Worker only: forget all progress (the extension was dropped). */
+/* Worker only: forget all progress (extension dropped or created anew). */
 void
 pga_reset_all_entries(void)
 {
