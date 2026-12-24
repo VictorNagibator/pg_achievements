@@ -2,8 +2,11 @@
 # version, using the packages of apt.postgresql.org.
 name: CI
 
+# Branches are checked through their pull requests, not twice.
 on:
   push:
+    branches: [main]
+    tags: ['v*']
   pull_request:
 
 permissions:
