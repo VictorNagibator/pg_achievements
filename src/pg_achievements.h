@@ -17,7 +17,6 @@
 #include "port/atomics.h"
 #include "storage/latch.h"
 #include "storage/lwlock.h"
-#include "storage/spin.h"
 
 #define PGA_VERSION			"1.2.3"
 #define PGA_SCHEMA			"achievements"
@@ -205,7 +204,7 @@ typedef struct PgaQueuedAward
 typedef struct PgaShared
 {
 	LWLock	   *lock;			/* protects the role hash and the catalog */
-	slock_t		queue_mutex;	/* protects the award queue */
+	LWLock	   *queue_lock;		/* protects the award queue */
 
 	/* worker state */
 	pid_t		worker_pid;
