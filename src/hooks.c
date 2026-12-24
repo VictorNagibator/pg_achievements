@@ -222,6 +222,8 @@ pga_error_is_for_user(int sqlerrcode, uint32 holdoff_count)
 			FlushErrorState(); \
 			if (pga_shared != NULL && LWLockHeldByMe(pga_shared->lock)) \
 				LWLockRelease(pga_shared->lock); \
+			if (pga_shared != NULL && LWLockHeldByMe(pga_shared->queue_lock)) \
+				LWLockRelease(pga_shared->queue_lock); \
 			pga_disable_session(pga_edata); \
 			FreeErrorData(pga_edata); \
 		} \

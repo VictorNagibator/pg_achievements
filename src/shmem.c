@@ -10,7 +10,8 @@
  * Counter values and award bits are atomics, so backends add their deltas
  * and claim awards without exclusive locks.  The LWLock protects the hash
  * table structure (shared for lookups, exclusive only to insert a new role)
- * and the catalog snapshot (exclusive only when the worker reloads it).
+ * and the catalog snapshot (exclusive only when the worker reloads it).  A
+ * second LWLock protects the award queue; the two are never held together.
  *
  *-------------------------------------------------------------------------
  */
@@ -42,7 +43,7 @@ pga_shmem_size(void)
 }
 
 /*
- * Reserve memory and one named LWLock.  From 15 on this runs as
+ * Reserve memory and two named LWLocks.  From 15 on this runs as
  * shmem_request_hook; 14 has no such hook and expects the requests
  * straight from _PG_init, so pga_shmem_install_hooks calls it directly.
  */
@@ -55,7 +56,7 @@ pga_shmem_request(void)
 #endif
 
 	RequestAddinShmemSpace(pga_shmem_size());
-	RequestNamedLWLockTranche(PGA_EXTNAME, 1);
+	RequestNamedLWLockTranche(PGA_EXTNAME, 2);
 }
 
 /* shmem_startup_hook: create or attach the shared structures. */
@@ -77,8 +78,8 @@ pga_shmem_startup(void)
 	if (!found)
 	{
 		memset(pga_shared, 0, sizeof(PgaShared));
-		pga_shared->lock = &(GetNamedLWLockTranche(PGA_EXTNAME))->lock;
-		SpinLockInit(&pga_shared->queue_mutex);
+		pga_shared->lock = &(GetNamedLWLockTranche(PGA_EXTNAME))[0].lock;
+		pga_shared->queue_lock = &(GetNamedLWLockTranche(PGA_EXTNAME))[1].lock;
 		pg_atomic_init_u32(&pga_shared->ready, 0);
 		pg_atomic_init_u32(&pga_shared->catalog_version, 0);
 		pg_atomic_init_u64(&pga_shared->flush_requests, 0);
@@ -254,10 +255,10 @@ pga_reset_all_entries(void)
 	}
 	LWLockRelease(pga_shared->lock);
 
-	SpinLockAcquire(&pga_shared->queue_mutex);
+	LWLockAcquire(pga_shared->queue_lock, LW_EXCLUSIVE);
 	pga_shared->queue_len = 0;
 	pga_shared->queue_head = 0;
-	SpinLockRelease(&pga_shared->queue_mutex);
+	LWLockRelease(pga_shared->queue_lock);
 }
 
 /*
@@ -293,7 +294,7 @@ pga_enqueue_award(const char *rolname, int slot, TimestampTz ts)
 {
 	bool		ok = false;
 
-	SpinLockAcquire(&pga_shared->queue_mutex);
+	LWLockAcquire(pga_shared->queue_lock, LW_EXCLUSIVE);
 	if (pga_shared->queue_len < PGA_AWARD_QUEUE_SIZE)
 	{
 		int			pos = (pga_shared->queue_head + pga_shared->queue_len) % PGA_AWARD_QUEUE_SIZE;
@@ -306,7 +307,7 @@ pga_enqueue_award(const char *rolname, int slot, TimestampTz ts)
 		pga_shared->queue_len++;
 		ok = true;
 	}
-	SpinLockRelease(&pga_shared->queue_mutex);
+	LWLockRelease(pga_shared->queue_lock);
 
 	return ok;
 }
@@ -315,21 +316,22 @@ pga_enqueue_award(const char *rolname, int slot, TimestampTz ts)
 void
 pga_purge_queue_role(const char *rolname)
 {
-	PgaQueuedAward tmp[PGA_AWARD_QUEUE_SIZE];
 	int			n = 0;
 
-	SpinLockAcquire(&pga_shared->queue_mutex);
+	LWLockAcquire(pga_shared->queue_lock, LW_EXCLUSIVE);
 	for (int i = 0; i < pga_shared->queue_len; i++)
 	{
 		PgaQueuedAward *qa = &pga_shared->queue[(pga_shared->queue_head + i) % PGA_AWARD_QUEUE_SIZE];
 
-		if (strcmp(NameStr(qa->rolname), rolname) != 0)
-			tmp[n++] = *qa;
+		if (strcmp(NameStr(qa->rolname), rolname) == 0)
+			continue;
+		/* close the gap; the target is never ahead of the source */
+		if (n != i)
+			pga_shared->queue[(pga_shared->queue_head + n) % PGA_AWARD_QUEUE_SIZE] = *qa;
+		n++;
 	}
-	memcpy(pga_shared->queue, tmp, n * sizeof(PgaQueuedAward));
-	pga_shared->queue_head = 0;
 	pga_shared->queue_len = n;
-	SpinLockRelease(&pga_shared->queue_mutex);
+	LWLockRelease(pga_shared->queue_lock);
 }
 
 /* Worker only: take up to max queued awards. */
@@ -338,13 +340,13 @@ pga_drain_queue(PgaQueuedAward *out, int max)
 {
 	int			n;
 
-	SpinLockAcquire(&pga_shared->queue_mutex);
+	LWLockAcquire(pga_shared->queue_lock, LW_EXCLUSIVE);
 	n = Min(max, pga_shared->queue_len);
 	for (int i = 0; i < n; i++)
 		out[i] = pga_shared->queue[(pga_shared->queue_head + i) % PGA_AWARD_QUEUE_SIZE];
 	pga_shared->queue_head = (pga_shared->queue_head + n) % PGA_AWARD_QUEUE_SIZE;
 	pga_shared->queue_len -= n;
-	SpinLockRelease(&pga_shared->queue_mutex);
+	LWLockRelease(pga_shared->queue_lock);
 
 	return n;
 }
