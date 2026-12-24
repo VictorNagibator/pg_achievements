@@ -736,19 +736,25 @@ pga_write_progress(bool wait)
 
 	/*
 	 * Take the queued awards first: a role has an entry before it can
-	 * queue an award, so every role in the queue is in the snapshot below.
+	 * queue an award, and the award is a change, so every role in the queue
+	 * is in the snapshot below.
 	 */
 	drained = MemoryContextAlloc(cycle_cxt,
 								 sizeof(PgaQueuedAward) * PGA_AWARD_QUEUE_SIZE);
 	ndrained = pga_drain_queue(drained, PGA_AWARD_QUEUE_SIZE);
 
-	/* snapshot the entry list with the bookkeeping; entries are never removed */
+	/*
+	 * Snapshot the changed entries with their bookkeeping; entries are never
+	 * removed.  What changes after this is left to the next cycle.
+	 */
 	staged = MemoryContextAlloc(cycle_cxt, sizeof(PgaStaged) * maxentries);
 	nstaged = 0;
 	LWLockAcquire(pga_shared->lock, LW_SHARED);
 	hash_seq_init(&status, pga_roles);
 	while ((entry = hash_seq_search(&status)) != NULL)
 	{
+		if (!pga_entry_changed(entry))
+			continue;
 		if (nstaged >= maxentries)
 		{
 			maxentries *= 2;
