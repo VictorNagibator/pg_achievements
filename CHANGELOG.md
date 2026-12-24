@@ -6,7 +6,6 @@ Tracking gets cheaper. Only the library changes: install it and restart the
 server, no `ALTER EXTENSION` is needed.
 
 - The Docker images now cover arm64 as well as amd64.
-
 - Tracking costs less at commit: only the counters that changed are looked
   at, and the catalog is no longer scanned for the "collect them all"
   achievements every time. The commit callback runs about 6 times fewer
