@@ -18,7 +18,7 @@
 #include "storage/latch.h"
 #include "storage/lwlock.h"
 
-#define PGA_VERSION			"1.2.3"
+#define PGA_VERSION			"1.2.4"
 #define PGA_SCHEMA			"achievements"
 #define PGA_EXTNAME			"pg_achievements"
 

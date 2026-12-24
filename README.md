@@ -114,11 +114,11 @@ The extension can only be created in `pg_achievements.database`, but events
 are collected from every database of the cluster. If that database does not
 exist yet, the background worker waits until it is created.
 
-### Upgrading from 1.2.2
+### Upgrading from 1.2.2 or 1.2.3
 
-1.2.3 only changes the library: install the new version and restart the
-server. `achievements.version()` then shows extension 1.2.2 with library
-1.2.3.
+1.2.3 and 1.2.4 only change the library: install the new version and restart
+the server. `achievements.version()` then shows extension 1.2.2 with library
+1.2.4.
 
 ### Upgrading from 1.2.0 or 1.2.1
 

@@ -1,13 +1,17 @@
 # Changelog
 
-## Unreleased
+## 1.2.4 — 2026-12-24
 
-Only the library changes.
+Tracking gets cheaper. Only the library changes: install it and restart the
+server, no `ALTER EXTENSION` is needed.
+
+- The Docker images now cover arm64 as well as amd64.
 
 - Tracking costs less at commit: only the counters that changed are looked
   at, and the catalog is no longer scanned for the "collect them all"
   achievements every time. The commit callback runs about 6 times fewer
-  instructions (`pgbench -S`).
+  instructions, and the worst case (`pgbench -S`, 16 clients) costs about 7%
+  of throughput instead of 11%.
 - The worker no longer locks the tables when there is nothing to write, looks
   only at the roles that changed, and keeps its query plans: about 20% less
   CPU time per cycle.
