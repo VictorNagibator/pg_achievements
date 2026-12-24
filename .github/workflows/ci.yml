@@ -50,3 +50,55 @@ jobs:
         run: |
           cat test/regression.diffs || true
           tail -n 100 tmp_check/log/* || true
+
+  # The packages above are built without assertions, which catch mistakes no
+  # test sees otherwise, e.g. unbalanced interrupt holdoff counters.
+  assertions:
+    runs-on: ubuntu-24.04
+    name: PostgreSQL 18 with assertions
+    env:
+      PG_PREFIX: /home/runner/pg
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bison flex libipc-run-perl
+
+      - name: Find the latest minor release
+        id: pg
+        run: |
+          tag=$(git ls-remote --tags --refs https://github.com/postgres/postgres 'REL_18_*' |
+            sed 's|.*refs/tags/||' | grep -E '^REL_18_[0-9]+$' | sort -V | tail -n 1)
+          echo "tag=$tag" | tee -a "$GITHUB_OUTPUT"
+
+      - name: Cache the server
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.PG_PREFIX }}
+          key: ${{ runner.os }}-assert-${{ steps.pg.outputs.tag }}
+
+      - name: Build the server
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          git clone --quiet --depth 1 --branch ${{ steps.pg.outputs.tag }} \
+            https://github.com/postgres/postgres "$RUNNER_TEMP/postgres"
+          cd "$RUNNER_TEMP/postgres"
+          ./configure --prefix="$PG_PREFIX" --enable-cassert --enable-debug \
+            --enable-tap-tests --without-icu --without-readline --without-zlib CFLAGS=-O1
+          make -s -j"$(nproc)" install
+          make -s -C contrib/pg_stat_statements install
+
+      - name: Build and test
+        run: |
+          export PATH=$PG_PREFIX/bin:$PATH
+          make PGA_TESTING=1 COPT=-Werror install
+          make PGA_TESTING=1 installcheck
+
+      - name: Show failures
+        if: failure()
+        run: |
+          cat test/regression.diffs || true
+          tail -n 100 tmp_check/log/* || true
