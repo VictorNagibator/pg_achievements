@@ -27,7 +27,7 @@ char	   *pga_notify_channel = NULL;
 #ifdef PGA_TESTING
 char	   *pga_test_now = NULL;
 int			pga_test_time_shift = 0;
-bool		pga_test_inject_error = false;
+int			pga_test_inject_error = PGA_INJECT_OFF;
 
 static TimestampTz pga_test_now_value = 0;
 static bool pga_test_now_set = false;
@@ -40,6 +40,14 @@ static const struct config_enum_entry notice_style_options[] = {
 };
 
 #ifdef PGA_TESTING
+static const struct config_enum_entry inject_error_options[] = {
+	{"off", PGA_INJECT_OFF, false},
+	{"on", PGA_INJECT_PARSE, false},
+	{"commit", PGA_INJECT_COMMIT, false},
+	{"cancel", PGA_INJECT_CANCEL, false},
+	{NULL, 0, false}
+};
+
 /* Parse test_now once in the check hook; the value is kept in "extra". */
 static bool
 check_test_now(char **newval, void **extra, GucSource source)
@@ -226,11 +234,12 @@ pga_define_gucs(void)
 							GUC_NOT_IN_SAMPLE | GUC_UNIT_S,
 							NULL, NULL, NULL);
 
-	DefineCustomBoolVariable("pg_achievements.test_inject_error",
-							 "Testing only: raise an error inside the parse analysis hook.",
+	DefineCustomEnumVariable("pg_achievements.test_inject_error",
+							 "Testing only: raise an error inside a hook.",
 							 "Checks that internal errors never break user queries.",
 							 &pga_test_inject_error,
-							 false,
+							 PGA_INJECT_OFF,
+							 inject_error_options,
 							 PGC_USERSET,
 							 GUC_NOT_IN_SAMPLE,
 							 NULL, NULL, NULL);

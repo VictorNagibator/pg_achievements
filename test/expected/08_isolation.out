@@ -50,3 +50,33 @@ Unlocked by 10 of 10 players (100%).
 (1 row)
 
 RESET ROLE;
+-- an internal error while a transaction commits: the commit goes on, and the
+-- session can still be cancelled afterwards
+SET pg_achievements.test_inject_error = 'commit';
+WARNING:  pg_achievements: internal error, tracking is disabled for this session
+DETAIL:  SQLSTATE XX000
+SET statement_timeout = '100ms';
+SELECT pg_sleep(5);
+ERROR:  canceling statement due to statement timeout
+RESET statement_timeout;
+-- a cancel that strikes inside a hook cancels the statement, and tracking
+-- goes on
+\c
+SET ROLE t_iso;
+SET pg_achievements.test_inject_error = 'cancel';
+SELECT 5 AS cancelled;
+ERROR:  pg_achievements: injected cancel
+RESET pg_achievements.test_inject_error;
+SELECT 6 AS counted;
+ counted 
+---------
+       6
+(1 row)
+
+SELECT achievements.counter('stmt_select');
+ counter 
+---------
+       2
+(1 row)
+
+RESET ROLE;

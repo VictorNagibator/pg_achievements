@@ -285,7 +285,16 @@ extern char *pga_notify_channel;
 #ifdef PGA_TESTING
 extern char *pga_test_now;
 extern int	pga_test_time_shift;
-extern bool pga_test_inject_error;
+extern int	pga_test_inject_error;
+
+/* where test_inject_error raises an error, and which one */
+typedef enum PgaInjectError
+{
+	PGA_INJECT_OFF,
+	PGA_INJECT_PARSE,			/* internal error in the parse analysis hook */
+	PGA_INJECT_COMMIT,			/* internal error in the commit callback */
+	PGA_INJECT_CANCEL			/* query cancel in the parse analysis hook */
+} PgaInjectError;
 #endif
 
 typedef enum PgaNoticeStyle

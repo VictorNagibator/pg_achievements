@@ -13,7 +13,9 @@
  *	  (ExecutorEnd or the end of ProcessUtility);
  *	- our own code runs inside PG_TRY: an internal failure prints a single
  *	  WARNING, disables tracking for the session and never breaks the user's
- *	  query.  Errors of the hooked functions themselves propagate unchanged.
+ *	  query.  Errors of the hooked functions themselves propagate unchanged,
+ *	  and so do a query cancel and the like that arrive while our code runs
+ *	  (see pga_error_is_for_user).
  *
  *-------------------------------------------------------------------------
  */
@@ -170,8 +172,38 @@ typedef struct PgaLocalTime
 	int32		day;			/* day number as returned by date2j() */
 } PgaLocalTime;
 
+/*
+ * Is an error caught by PGA_GUARD not ours, but meant for the statement of
+ * the user?  Catalog lookups in the hooks process interrupts and take locks,
+ * so a cancel request, statement_timeout, lock_timeout, a deadlock or a
+ * recovery conflict can strike there; swallowing it would let the statement
+ * run on.  While interrupts are held off (transaction callbacks) none of
+ * this can be delivered, and nothing may be thrown.
+ */
+static bool
+pga_error_is_for_user(int sqlerrcode, uint32 holdoff_count)
+{
+	if (holdoff_count > 0)
+		return false;
+	return sqlerrcode == ERRCODE_QUERY_CANCELED ||
+		sqlerrcode == ERRCODE_LOCK_NOT_AVAILABLE ||
+		sqlerrcode == ERRCODE_T_R_DEADLOCK_DETECTED ||
+		sqlerrcode == ERRCODE_T_R_SERIALIZATION_FAILURE;
+}
+
+/*
+ * Run our own code so that its errors never reach the user, see above.
+ *
+ * Throwing an error zeroes the interrupt holdoff counters, on the assumption
+ * that the transaction gets aborted.  We go on instead, possibly inside the
+ * holdoff section of a commit or abort, whose RESUME_INTERRUPTS() would then
+ * wrap the counter around and leave the session deaf to cancel requests: so
+ * the counters are restored.
+ */
 #define PGA_GUARD_BEGIN \
 	do { \
+		uint32		pga_guard_holdoff = InterruptHoldoffCount; \
+		uint32		pga_guard_cancel_holdoff = QueryCancelHoldoffCount; \
 		MemoryContext pga_guard_cxt = CurrentMemoryContext; \
 		PG_TRY(); \
 		{
@@ -181,6 +213,10 @@ typedef struct PgaLocalTime
 		PG_CATCH(); \
 		{ \
 			ErrorData  *pga_edata; \
+			if (pga_error_is_for_user(geterrcode(), pga_guard_holdoff)) \
+				PG_RE_THROW(); \
+			InterruptHoldoffCount = pga_guard_holdoff; \
+			QueryCancelHoldoffCount = pga_guard_cancel_holdoff; \
 			MemoryContextSwitchTo(pga_guard_cxt); \
 			pga_edata = CopyErrorData(); \
 			FlushErrorState(); \
@@ -597,10 +633,18 @@ pga_post_parse_analyze(ParseState *pstate, Query *query, PgaJumbleState *jstate)
 		PgaPending *p = pga_pending_slot();
 
 #ifdef PGA_TESTING
-		if (pga_test_inject_error)
+		if (pga_test_inject_error == PGA_INJECT_PARSE)
 			ereport(ERROR,
 					(errcode(ERRCODE_INTERNAL_ERROR),
 					 errmsg("pg_achievements: injected error")));
+		if (pga_test_inject_error == PGA_INJECT_CANCEL)
+		{
+			/* a cancel strikes once; RESET would not get past it otherwise */
+			pga_test_inject_error = PGA_INJECT_OFF;
+			ereport(ERROR,
+					(errcode(ERRCODE_QUERY_CANCELED),
+					 errmsg("pg_achievements: injected cancel")));
+		}
 #endif
 
 		memset(p, 0, sizeof(PgaPending));
@@ -1470,6 +1514,12 @@ pga_xact_callback(XactEvent event, void *arg)
 			{
 				PGA_GUARD_BEGIN;
 				{
+#ifdef PGA_TESTING
+					if (pga_test_inject_error == PGA_INJECT_COMMIT)
+						ereport(ERROR,
+								(errcode(ERRCODE_INTERNAL_ERROR),
+								 errmsg("pg_achievements: injected error")));
+#endif
 					pga_flush_local(pga_tracking_active());
 				}
 				PGA_GUARD_END;
