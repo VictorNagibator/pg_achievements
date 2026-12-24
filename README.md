@@ -445,21 +445,21 @@ AMD Ryzen 5 5600 (12 vCPU) under WSL2:
 
 | Case | Clients | Without, tps | With, tps | Cost |
 | --- | ---: | ---: | ---: | ---: |
-| select-only (`-S`) | 1 | 8368 | 8040 | 3.9% |
-| select-only (`-S`) | 16 | 162040 | 144061 | 11.1% |
-| select-only, prepared (`-S -M prepared`) | 1 | 9792 | 9816 | within noise |
-| select-only, prepared (`-S -M prepared`) | 16 | 250386 | 254766 | within noise |
-| TPC-B-like | 1 | 1267 | 1258 | 0.7% |
-| TPC-B-like | 16 | 19949 | 17664 | 11.5% |
+| select-only (`-S`) | 1 | 8312 | 8134 | 2.1% |
+| select-only (`-S`) | 16 | 166096 | 154327 | 7.1% |
+| select-only, prepared (`-S -M prepared`) | 1 | 10434 | 10262 | 1.7% |
+| select-only, prepared (`-S -M prepared`) | 16 | 283273 | 276761 | 2.3% |
+| TPC-B-like | 1 | 1311 | 1280 | 2.3% |
+| TPC-B-like | 16 | 21798 | 20283 | 6.9% |
 
 How to read it:
 
 - The 16-client select-only case runs one trivial indexed read per
-  transaction at 160k transactions per second; the extension's fixed cost
-  per statement and per commit (counting, flushing deltas to shared memory,
-  checking thresholds) is then about a tenth of the work. Under callgrind
-  the commit callback and the executor hook take about 8% of the
-  instructions of a backend; the parse-analysis hook is negligible.
+  transaction at 166k transactions per second, so the extension's fixed cost
+  per statement and per commit (inspecting the query, counting, flushing
+  deltas to shared memory) shows most there. All clients also write the same
+  counters of one role. Under callgrind the commit callback takes about 0.4%
+  of the instructions of a backend.
 - Statements that do real work dilute that cost: with one client, where
   latency matters more than CPU, it is a few percent at most.
 - This machine is noisy: repeated runs of the same case differ by up to
