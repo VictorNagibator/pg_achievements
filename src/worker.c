@@ -89,6 +89,14 @@ typedef struct PgaStaged
 static PgaStaged *staged = NULL;
 static int	nstaged = 0;
 
+/*
+ * Awards taken from the queue in the current cycle.  If the cycle fails, they
+ * are queued again: the award bits alone would get them written later too,
+ * but with the time of that write instead of the time they were earned.
+ */
+static PgaQueuedAward *drained = NULL;
+static int	ndrained = 0;
+
 /* memory of one cycle; survives the transaction so PG_CATCH can use it */
 static MemoryContext cycle_cxt = NULL;
 
@@ -673,8 +681,6 @@ pga_write_progress(bool wait)
 {
 	HASH_SEQ_STATUS status;
 	PgaRoleEntry *entry;
-	PgaQueuedAward *queue;
-	int			nqueue;
 	int			maxentries = 64;
 
 	if (!pga_lock_tables(wait))
@@ -684,8 +690,9 @@ pga_write_progress(bool wait)
 	 * Take the queued awards first: a role has an entry before it can
 	 * queue an award, so every role in the queue is in the snapshot below.
 	 */
-	queue = palloc(sizeof(PgaQueuedAward) * PGA_AWARD_QUEUE_SIZE);
-	nqueue = pga_drain_queue(queue, PGA_AWARD_QUEUE_SIZE);
+	drained = MemoryContextAlloc(cycle_cxt,
+								 sizeof(PgaQueuedAward) * PGA_AWARD_QUEUE_SIZE);
+	ndrained = pga_drain_queue(drained, PGA_AWARD_QUEUE_SIZE);
 
 	/* snapshot the entry list with the bookkeeping; entries are never removed */
 	staged = MemoryContextAlloc(cycle_cxt, sizeof(PgaStaged) * maxentries);
@@ -729,9 +736,9 @@ pga_write_progress(bool wait)
 	}
 
 	/* 2. queued awards, with their exact time */
-	for (int i = 0; i < nqueue; i++)
+	for (int i = 0; i < ndrained; i++)
 	{
-		PgaQueuedAward *qa = &queue[i];
+		PgaQueuedAward *qa = &drained[i];
 		uint64		bit = UINT64CONST(1) << (qa->slot % 64);
 		PgaStaged  *st;
 
@@ -805,6 +812,27 @@ pga_publish_progress(void)
 			   sizeof(entry->persisted_awarded));
 	}
 	nstaged = 0;
+	ndrained = 0;
+}
+
+/*
+ * After a failed cycle: put the awards it has taken back into the queue,
+ * except those reset meanwhile.  If the queue has filled up, the rest is
+ * written with the time of the write, as after any overflow.
+ */
+static void
+pga_requeue_awards(void)
+{
+	for (int i = 0; i < ndrained; i++)
+	{
+		PgaQueuedAward *qa = &drained[i];
+		PgaRoleEntry *entry = pga_find_role(NameStr(qa->rolname), false);
+
+		if (entry != NULL && pga_bit_test(entry->awarded, qa->slot))
+			(void) pga_enqueue_award(NameStr(qa->rolname), qa->slot,
+									 qa->awarded_at);
+	}
+	ndrained = 0;
 }
 
 /*
@@ -1019,6 +1047,8 @@ pga_worker_main(Datum main_arg)
 		nresets_done = 0;
 		staged = NULL;
 		nstaged = 0;
+		drained = NULL;
+		ndrained = 0;
 		oldcxt = MemoryContextSwitchTo(cycle_cxt);
 
 		PG_TRY();
@@ -1035,6 +1065,7 @@ pga_worker_main(Datum main_arg)
 			for (int i = 0; i < nresets_done; i++)
 				pg_atomic_write_u32(&resets_done[i]->reset_requested, 1);
 			nstaged = 0;		/* the bookkeeping of this cycle is void */
+			pga_requeue_awards();
 		}
 		PG_END_TRY();
 
