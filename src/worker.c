@@ -670,11 +670,57 @@ pga_lock_tables(bool wait)
 }
 
 /*
+ * Does shared memory hold anything about a role that the tables do not?
+ * The same conditions as in pga_write_progress.
+ */
+static bool
+pga_entry_changed(PgaRoleEntry *entry)
+{
+	if (pg_atomic_read_u32(&entry->reset_requested) != 0)
+		return true;
+	for (int i = 0; i < PGA_AWARD_WORDS; i++)
+	{
+		if ((pg_atomic_read_u64(&entry->awarded[i]) & ~entry->persisted_awarded[i]) != 0)
+			return true;
+	}
+	for (int c = 0; c < PGA_NUM_COUNTERS; c++)
+	{
+		if ((int64) pg_atomic_read_u64(&entry->values[c]) > entry->persisted[c])
+			return true;
+	}
+	return false;
+}
+
+/* Is there anything to write?  False in most cycles of an idle server. */
+static bool
+pga_anything_changed(void)
+{
+	HASH_SEQ_STATUS status;
+	PgaRoleEntry *entry;
+	bool		changed = false;
+
+	LWLockAcquire(pga_shared->lock, LW_SHARED);
+	hash_seq_init(&status, pga_roles);
+	while ((entry = hash_seq_search(&status)) != NULL)
+	{
+		if (pga_entry_changed(entry))
+		{
+			changed = true;
+			hash_seq_term(&status);
+			break;
+		}
+	}
+	LWLockRelease(pga_shared->lock);
+	return changed;
+}
+
+/*
  * Write everything that changed since the last cycle, in three steps:
  * resets requested by achievements.reset(), queued awards with their exact
  * time, then awards missing from the queue and what the counters gained.
  * The bookkeeping goes to the staged copies, see PgaStaged.  Returns false
- * if the tables are busy and nothing was written.
+ * if the tables are busy and nothing was written.  With nothing to write the
+ * tables are not even locked.
  */
 static bool
 pga_write_progress(bool wait)
@@ -683,6 +729,8 @@ pga_write_progress(bool wait)
 	PgaRoleEntry *entry;
 	int			maxentries = 64;
 
+	if (!pga_anything_changed())
+		return true;
 	if (!pga_lock_tables(wait))
 		return false;
 
