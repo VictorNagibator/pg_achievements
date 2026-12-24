@@ -931,6 +931,40 @@ pga_claim_worker(void)
 }
 
 /*
+ * Sleep until the next cycle: flush_interval_ms, or less if a backend asks
+ * for a cycle.  After a failed cycle such requests are ignored for a second:
+ * achievements.sync() repeats them every 10 ms while it waits, and each
+ * would write the same error to the log again.
+ */
+static void
+pga_worker_wait(bool ok)
+{
+	TimestampTz retry_at = 0;
+
+	if (!ok)
+		retry_at = TimestampTzPlusMilliseconds(GetCurrentTimestamp(), 1000);
+
+	for (;;)
+	{
+		long		timeout = pga_flush_interval_ms;
+
+		if (!ok)
+			timeout = TimestampDifferenceMilliseconds(GetCurrentTimestamp(),
+													  retry_at);
+
+		(void) WaitLatch(MyLatch,
+						 WL_LATCH_SET | WL_TIMEOUT | WL_EXIT_ON_PM_DEATH,
+						 timeout, PG_WAIT_EXTENSION);
+		ResetLatch(MyLatch);
+		/* absorbs ProcSignalBarriers, e.g. from DROP DATABASE */
+		CHECK_FOR_INTERRUPTS();
+
+		if (ok || got_sigterm || GetCurrentTimestamp() >= retry_at)
+			break;
+	}
+}
+
+/*
  * Main loop of the flush worker.  A failed cycle is reported and retried
  * after at least a second; the worker itself keeps running.  After SIGTERM
  * one last cycle runs so that a clean shutdown loses nothing that backends
@@ -948,6 +982,14 @@ pga_worker_main(Datum main_arg)
 		proc_exit(0);
 
 	BackgroundWorkerInitializeConnection(pga_database, NULL, 0);
+
+	/*
+	 * default_transaction_read_only, often set for the whole server to keep
+	 * applications from writing, must not stop the worker.  The override
+	 * also beats later reloads; on a standby transactions stay read-only.
+	 */
+	SetConfigOption("default_transaction_read_only", "off",
+					PGC_SUSET, PGC_S_OVERRIDE);
 
 	cycle_cxt = AllocSetContextCreate(TopMemoryContext,
 									  "pg_achievements worker cycle",
@@ -1004,13 +1046,7 @@ pga_worker_main(Datum main_arg)
 		if (stopping)
 			break;
 
-		(void) WaitLatch(MyLatch,
-						 WL_LATCH_SET | WL_TIMEOUT | WL_EXIT_ON_PM_DEATH,
-						 ok ? pga_flush_interval_ms : Max(pga_flush_interval_ms, 1000),
-						 PG_WAIT_EXTENSION);
-		ResetLatch(MyLatch);
-		/* absorbs ProcSignalBarriers, e.g. from DROP DATABASE */
-		CHECK_FOR_INTERRUPTS();
+		pga_worker_wait(ok);
 	}
 
 	proc_exit(1);
