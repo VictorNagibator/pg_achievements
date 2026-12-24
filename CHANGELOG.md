@@ -8,6 +8,9 @@ Only the library changes.
   at, and the catalog is no longer scanned for the "collect them all"
   achievements every time. The commit callback runs about 6 times fewer
   instructions (`pgbench -S`).
+- The worker no longer locks the tables when there is nothing to write, looks
+  only at the roles that changed, and keeps its query plans: about 20% less
+  CPU time per cycle.
 - Awards earned while the worker cannot write (a failed cycle) keep the time
   they were earned instead of getting the time they were written.
 
