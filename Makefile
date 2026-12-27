@@ -6,6 +6,8 @@ OBJS = \
 	src/shmem.o \
 	src/counters.o \
 	src/hooks.o \
+	src/features.o \
+	src/utility.o \
 	src/notice.o \
 	src/worker.o
 
@@ -31,6 +33,7 @@ PGXS := $(shell $(PG_CONFIG) --pgxs)
 include $(PGXS)
 
 $(OBJS): src/pg_achievements.h
+src/hooks.o src/features.o src/utility.o: src/hooks.h
 
 # Release archive for PGXN and GitHub: make dist -> pg_achievements-X.Y.Z.zip
 # Built from the committed tree (git archive), so commit before running it.
